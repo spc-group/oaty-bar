@@ -16,7 +16,7 @@ async def process_data(…):
 """
 
 import io
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import PurePath
@@ -103,7 +103,7 @@ def datapipe(func):
     return inner
 
 
-def node_websocket(run: Container) -> AsyncGenerator:
+def node_websocket(run: Container):
     base_uri = run.uri.split("/api/")[0]
     run_path = "/".join(run.path_parts)
     ws_uri = f"{base_uri}/api/v1/stream/single/{run_path}"
@@ -169,7 +169,6 @@ async def zarr_array(client):
 async def listen_to_array(
     client: ArrayClient, queue: FetchQueue, max_batch_size: int
 ) -> None:
-    tasks = []
     schema = None
     data_name = client.path_parts[-1]
     async with node_websocket(client) as websocket:
@@ -233,7 +232,7 @@ async def listen_to_composite(
     sub_queue = FetchQueue(max_tasks=queue.max_tasks, task_group=queue.task_group)
     queue.task_group.start_soon(listen_to_container, client, sub_queue, max_batch_size)
     dataset = xr.Dataset()
-    have_seen = {}
+    have_seen: dict[int, set] = {}
     next_index = 0
 
     async with sub_queue:
