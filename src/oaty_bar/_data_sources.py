@@ -239,6 +239,12 @@ async def listen_to_composite(
         async for task in sub_queue:
             new_data = await task
             new_data.attrs["source"] = client
+            if new_data.equals(dataset):
+                # Sometimes we get the same dataset twice at the
+                # beginning: once from REST and again from websockets
+                # To-do: does this fix work if we get a duplicate not
+                # at the beginning?
+                continue
             # Combine the new data with the previous cached data
             dataset = xr.combine_by_coords(
                 [dataset, new_data],
