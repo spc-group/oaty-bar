@@ -99,10 +99,10 @@ async def extract_fluorescence_rois(
     """
     result = None
     async for ds in events:
-        stream = ds.attrs["source"]
+        stream = ds.attrs["source_client"]
         new_ds = ds.copy()
         # Decide which ROIs to use
-        formula = stream.parent.metadata["start"]["chemical_formula"]
+        formula = stream.parent.metadata.get("start", {}).get("sample_formula", "")
         elements = ChemFormula(formula).element.keys()
         lines = {elem: xraydb.xray_lines(elem) for elem in elements}
         min_intensity = 0.1

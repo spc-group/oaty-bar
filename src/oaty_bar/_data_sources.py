@@ -16,6 +16,7 @@ async def process_data(…):
 """
 
 import io
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from functools import wraps
@@ -123,8 +124,7 @@ async def node_messages(websocket):
         pass
 
 
-async def fetch_array(client, selection: slice | None = None):
-    zarray = await zarr_array(client)
+async def fetch_array(zarray, client, selection: slice | None = None):
     name = zarray.name.strip("/")
     if selection is None:
         selection = slice(zarray.shape[0])
@@ -141,15 +141,15 @@ async def fetch_array(client, selection: slice | None = None):
             name: (dims, arr),
         },
         coords={"index": index},
-        attrs={"source": client},
+        attrs={"source_client": client},
     )
     return xarr
 
 
-async def zarr_array(client):
+async def fetch_zgroup(client):
     path = PurePath("/".join(client.path_parts))
     base_uri = client.uri.split("/api/")[0]
-    zarr_uri = f"{base_uri}/zarr/v3/{path.parent}"
+    zarr_uri = f"{base_uri}/zarr/v3/{path}"
     # Skip instance caching to prevent fsspec from caching a reference
     # to aiohttp sessions. Caching can cause "Event loop closed"
     # errors if a new event loop is create (e.g. during tests). The
@@ -162,30 +162,36 @@ async def zarr_array(client):
         mode="r",
         storage_options=dict(skip_instance_cache=True),
     )
+    return zgroup
+
+
+async def zarr_array(client, zgroup):
     arr = await zgroup.getitem(client.path_parts[-1])
     return arr
 
 
 async def listen_to_array(
-    client: ArrayClient, queue: FetchQueue, max_batch_size: int
+        client: ArrayClient, queue: FetchQueue, max_batch_size: int, semaphore, zgroup
 ) -> None:
     schema = None
     data_name = client.path_parts[-1]
     async with node_websocket(client) as websocket:
         # Fetch any data that's already on disk in batches
-        zarray = await zarr_array(client)
+        async with semaphore:
+            zarray = await zarr_array(client, zgroup)
         for start in range(0, zarray.shape[0], max_batch_size or zarray.shape[0]):
             if max_batch_size:
                 stop = min(start + max_batch_size, zarray.shape[0])
             else:
                 stop = zarray.shape[0]
-            await queue.start_soon(fetch_array, client, slice(start, stop))
+            await queue.start_soon(fetch_array, zarray, client, slice(start, stop))
         # Start streaming new data
         async for message in node_messages(websocket):
             if message["type"] == "array-ref":
+                zarray = await zarr_array(client, zgroup)
                 start = message["patch"]["offset"][0]
                 num = message["patch"]["shape"][0]
-                await queue.start_soon(fetch_array, client, slice(start, start + num))
+                await queue.start_soon(fetch_array, zarray, client, slice(start, start + num))
 
 
 async def as_is(data):
@@ -199,14 +205,15 @@ async def as_is(data):
 
 
 async def listen_to_dataframe(
-    client: DataFrameClient, queue: FetchQueue, max_batch_size: int
+        client: DataFrameClient, queue: FetchQueue, max_batch_size: int, semaphore, zgroup
 ) -> None:
     starting_index = 0
 
     async def fetch_initial_data(client):
-        df = await anyio.to_thread.run_sync(client.read)
+        async with semaphore:
+            df = await anyio.to_thread.run_sync(client.read)
         dataset = xr.Dataset.from_dataframe(df)
-        dataset.attrs["source"] = client
+        dataset.attrs["source_client"] = client
         return dataset
 
     async with node_websocket(client) as websocket:
@@ -220,17 +227,17 @@ async def listen_to_dataframe(
                 data["index"] = [
                     starting_index + message["sequence"] - 1
                 ]  # 1-indexed to 0-indexed
-                data.attrs["source"] = client
+                data.attrs["source_client"] = client
                 await queue.start_soon(as_is, data)
 
 
 async def listen_to_composite(
-    client: CompositeClient, queue: FetchQueue, max_batch_size: int
+        client: CompositeClient, queue: FetchQueue, max_batch_size: int, semaphore, zgroup
 ):
     expected_keys = client.metadata["data_keys"].keys()
     # We need to intercept the work_queue so we can merge composite datasets
     sub_queue = FetchQueue(max_tasks=queue.max_tasks, task_group=queue.task_group)
-    queue.task_group.start_soon(listen_to_container, client, sub_queue, max_batch_size)
+    queue.task_group.start_soon(listen_to_container, client, sub_queue, max_batch_size, semaphore, zgroup)
     dataset = xr.Dataset()
     have_seen: dict[int, set] = {}
     next_index = 0
@@ -238,7 +245,7 @@ async def listen_to_composite(
     async with sub_queue:
         async for task in sub_queue:
             new_data = await task
-            new_data.attrs["source"] = client
+            new_data.attrs["source_client"] = client
             if new_data.equals(dataset):
                 # Sometimes we get the same dataset twice at the
                 # beginning: once from REST and again from websockets
@@ -283,9 +290,9 @@ async def listen_to_composite(
 
 
 async def listen_to_container(
-    container: Container, queue: FetchQueue, max_batch_size: int
+        container: Container, queue: FetchQueue, max_batch_size: int, semaphore: Semaphore, zgroup = None,
 ):
-    def start_child_listener(child):
+    def start_child_listener(child, zgroup):
         listeners = [
             listener
             for Klass, listener in LISTENERS.items()
@@ -295,16 +302,18 @@ async def listen_to_container(
             listener = listeners[0]
         except IndexError as exc:
             raise KeyError(child.__class__.__mro__) from exc
-        queue.task_group.start_soon(listener, child, queue, max_batch_size)
+        queue.task_group.start_soon(listener, child, queue, max_batch_size, semaphore, zgroup)
 
     async with node_websocket(container) as websocket:
+        zgroup = await fetch_zgroup(container)
         for child in container.base.values():
-            start_child_listener(child)
+            start_child_listener(child, zgroup)
         async for message in node_messages(websocket):
             if message["type"] == "container-child-created":
+                zgroup = await fetch_zgroup(client)
                 # New child, defer to a specific listener to handle updates
                 child = container.base[message["key"]]
-                start_child_listener(child)
+                start_child_listener(child, zgroup)
 
 
 LISTENERS = {
@@ -320,7 +329,7 @@ async def wait_for_run_close(run, queue: FetchQueue):
     if "stop" in run.metadata.keys():
         # The live_sender won't get any data, so just give listeners a
         # chance listeners to populate the queue
-        await anyio.sleep(4)
+        await anyio.sleep(20)
         queue.close_soon()
         return
     async with node_websocket(run.parent) as websocket:
@@ -441,9 +450,10 @@ async def bluesky_run_events(
 
             async def _produce():
                 async with send_stream, FetchQueue(max_tasks, task_group=tg) as queue:
+                    semaphore = asyncio.Semaphore(99999)
                     closing_task = tg.start_soon(wait_for_run_close, run, queue)
                     listener_task = tg.start_soon(
-                        listen_to_container, run, queue, max_batch_size
+                        listen_to_container, run, queue, max_batch_size, semaphore
                     )
                     async for next_task in queue:
                         data = await next_task

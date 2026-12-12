@@ -22,7 +22,8 @@ async def write_results(data: AsyncIterator[xr.Dataset], catalog: Container):
         if source_path not in containers:
             metadata = {
                 "uid": new_uuid(),
-                "run_start": source_client.metadata["run_start"],
+                "run_start": source_client.parent.metadata['start']["uid"],
+                "stream": source_client.metadata['uid'],
             }
             create_container = partial(
                 catalog.create_container,

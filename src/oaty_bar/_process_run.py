@@ -4,16 +4,13 @@ import argparse
 import asyncio
 from collections.abc import Sequence
 
-from prefect import flow
-from prefect.task_runners import ProcessPoolTaskRunner
 from tiled.client import from_profile
 
 from ._data_sources import bluesky_run_events
 from ._operations import extract_fluorescence_rois
-from ._writers import write_results
 
 
-@flow(task_runner=ProcessPoolTaskRunner())
+# @flow(task_runner=ProcessPoolTaskRunner())
 async def process_run(
     run_uid: str,
     raw_profile: str = "oaty-bar",
@@ -40,7 +37,8 @@ async def process_run(
     # Set up the processing pipeline
     pipe = bluesky_run_events(run, max_batch_size=20)
     pipe = extract_fluorescence_rois(pipe)
-    await write_results(pipe, catalog=results_catalog)
+    return [val async for val in pipe]
+    # await write_results(pipe, catalog=results_catalog)
 
 
 def main(argv: Sequence[str] | None = None):
