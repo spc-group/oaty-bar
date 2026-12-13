@@ -8,7 +8,12 @@ from oaty_bar._writers import write_results
 @pytest.mark.slow
 @pytest.mark.asyncio
 async def test_create_new_containers(tiled_catalog):
-    tiled_catalog.create_container("867-5309", metadata={"run_start": "975-3146"})
+    run = tiled_catalog.create_container(
+        "abc-easy-as-123", metadata={"start": {"uid": "abc-easy-as-123"}}
+    )
+    stream = run.create_container(
+        "867-5309", metadata={"run_start": "abc-easy-as-123", "uid": "867-5309"}
+    )
     event_dataset = xr.Dataset(
         data_vars={
             "vortex_me4-Ni_Ka_guess": (["index"], [56084, 49553, 12535]),
@@ -22,7 +27,7 @@ async def test_create_new_containers(tiled_catalog):
             "index": [0, 1, 2],
         },
         attrs={
-            "source_client": tiled_catalog["867-5309"],
+            "source_client": stream,
         },
     )
 
@@ -45,7 +50,12 @@ async def test_create_new_containers(tiled_catalog):
 @pytest.mark.slow
 @pytest.mark.asyncio
 async def test_add_to_existing_containers(tiled_catalog):
-    tiled_catalog.create_container("867-5309", metadata={"run_start": "975-3146"})
+    run = tiled_catalog.create_container(
+        "abc-easy-as-123", metadata={"start": {"uid": "abc-easy-as-123"}}
+    )
+    stream = run.create_container(
+        "867-5309", metadata={"run_start": "abc-easy-as-123", "uid": "867-5309"}
+    )
     event_dataset = xr.Dataset(
         data_vars={
             "vortex_me4-Ni_Ka_guess": (["index"], [56084, 49553, 12535]),
@@ -59,7 +69,7 @@ async def test_add_to_existing_containers(tiled_catalog):
             "index": [0, 1, 2],
         },
         attrs={
-            "source_client": tiled_catalog["867-5309"],
+            "source_client": stream,
         },
     )
 

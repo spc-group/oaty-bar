@@ -16,18 +16,19 @@ async def process_data(…):
 """
 
 import io
-import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import PurePath
 from urllib.parse import urlencode
 
+import aiohttp
 import anyio
 import msgpack
 import numpy as np
 import pyarrow
 import pyarrow.feather
+import stamina
 import xarray as xr
 import zarr.api.asynchronous as zarraio
 from anyio import ClosedResourceError, EndOfStream, fail_after
@@ -37,6 +38,12 @@ from tiled.client.composite import CompositeClient
 from tiled.client.container import Container
 from tiled.client.dataframe import DataFrameClient
 from websockets.asyncio.client import connect
+
+IDLE_TIMEOUT = 5
+"""How long (in seconds) to wait after receiving the last data to
+declore the run closed.
+
+"""
 
 
 @dataclass()
@@ -124,6 +131,7 @@ async def node_messages(websocket):
         pass
 
 
+@stamina.retry(on=aiohttp.client_exceptions.ClientResponseError, attempts=3)
 async def fetch_array(zarray, client, selection: slice | None = None):
     name = zarray.name.strip("/")
     if selection is None:
@@ -171,14 +179,13 @@ async def zarr_array(client, zgroup):
 
 
 async def listen_to_array(
-        client: ArrayClient, queue: FetchQueue, max_batch_size: int, semaphore, zgroup
+    client: ArrayClient, queue: FetchQueue, max_batch_size: int, zgroup
 ) -> None:
     schema = None
     data_name = client.path_parts[-1]
     async with node_websocket(client) as websocket:
         # Fetch any data that's already on disk in batches
-        async with semaphore:
-            zarray = await zarr_array(client, zgroup)
+        zarray = await zarr_array(client, zgroup)
         for start in range(0, zarray.shape[0], max_batch_size or zarray.shape[0]):
             if max_batch_size:
                 stop = min(start + max_batch_size, zarray.shape[0])
@@ -191,7 +198,9 @@ async def listen_to_array(
                 zarray = await zarr_array(client, zgroup)
                 start = message["patch"]["offset"][0]
                 num = message["patch"]["shape"][0]
-                await queue.start_soon(fetch_array, zarray, client, slice(start, start + num))
+                await queue.start_soon(
+                    fetch_array, zarray, client, slice(start, start + num)
+                )
 
 
 async def as_is(data):
@@ -205,13 +214,12 @@ async def as_is(data):
 
 
 async def listen_to_dataframe(
-        client: DataFrameClient, queue: FetchQueue, max_batch_size: int, semaphore, zgroup
+    client: DataFrameClient, queue: FetchQueue, max_batch_size: int, zgroup
 ) -> None:
     starting_index = 0
 
     async def fetch_initial_data(client):
-        async with semaphore:
-            df = await anyio.to_thread.run_sync(client.read)
+        df = await anyio.to_thread.run_sync(client.read)
         dataset = xr.Dataset.from_dataframe(df)
         dataset.attrs["source_client"] = client
         return dataset
@@ -232,12 +240,14 @@ async def listen_to_dataframe(
 
 
 async def listen_to_composite(
-        client: CompositeClient, queue: FetchQueue, max_batch_size: int, semaphore, zgroup
+    client: CompositeClient, queue: FetchQueue, max_batch_size: int, zgroup
 ):
     expected_keys = client.metadata["data_keys"].keys()
     # We need to intercept the work_queue so we can merge composite datasets
     sub_queue = FetchQueue(max_tasks=queue.max_tasks, task_group=queue.task_group)
-    queue.task_group.start_soon(listen_to_container, client, sub_queue, max_batch_size, semaphore, zgroup)
+    queue.task_group.start_soon(
+        listen_to_container, client, sub_queue, max_batch_size, zgroup
+    )
     dataset = xr.Dataset()
     have_seen: dict[int, set] = {}
     next_index = 0
@@ -290,7 +300,10 @@ async def listen_to_composite(
 
 
 async def listen_to_container(
-        container: Container, queue: FetchQueue, max_batch_size: int, semaphore: Semaphore, zgroup = None,
+    container: Container,
+    queue: FetchQueue,
+    max_batch_size: int,
+    zgroup=None,
 ):
     def start_child_listener(child, zgroup):
         listeners = [
@@ -302,7 +315,7 @@ async def listen_to_container(
             listener = listeners[0]
         except IndexError as exc:
             raise KeyError(child.__class__.__mro__) from exc
-        queue.task_group.start_soon(listener, child, queue, max_batch_size, semaphore, zgroup)
+        queue.task_group.start_soon(listener, child, queue, max_batch_size, zgroup)
 
     async with node_websocket(container) as websocket:
         zgroup = await fetch_zgroup(container)
@@ -310,7 +323,7 @@ async def listen_to_container(
             start_child_listener(child, zgroup)
         async for message in node_messages(websocket):
             if message["type"] == "container-child-created":
-                zgroup = await fetch_zgroup(client)
+                zgroup = await fetch_zgroup(container)
                 # New child, defer to a specific listener to handle updates
                 child = container.base[message["key"]]
                 start_child_listener(child, zgroup)
@@ -329,7 +342,7 @@ async def wait_for_run_close(run, queue: FetchQueue):
     if "stop" in run.metadata.keys():
         # The live_sender won't get any data, so just give listeners a
         # chance listeners to populate the queue
-        await anyio.sleep(20)
+        await anyio.sleep(IDLE_TIMEOUT)
         queue.close_soon()
         return
     async with node_websocket(run.parent) as websocket:
@@ -339,7 +352,7 @@ async def wait_for_run_close(run, queue: FetchQueue):
             md = message["metadata"]
             if "stop" in md.keys():
                 # Let other tasks finish up, then shut it all down
-                await anyio.sleep(4)
+                await anyio.sleep(IDLE_TIMEOUT)
                 queue.close_soon()
                 break
 
@@ -392,7 +405,7 @@ class FetchQueue:
     async def __aiter__(self):
         while True:
             try:
-                with fail_after(1) as scope:
+                with fail_after(IDLE_TIMEOUT) as scope:
                     task = await self.receiver.receive()
             except ClosedResourceError, EndOfStream:
                 # The queue was closed, guess we're done
@@ -450,10 +463,9 @@ async def bluesky_run_events(
 
             async def _produce():
                 async with send_stream, FetchQueue(max_tasks, task_group=tg) as queue:
-                    semaphore = asyncio.Semaphore(99999)
                     closing_task = tg.start_soon(wait_for_run_close, run, queue)
                     listener_task = tg.start_soon(
-                        listen_to_container, run, queue, max_batch_size, semaphore
+                        listen_to_container, run, queue, max_batch_size
                     )
                     async for next_task in queue:
                         data = await next_task

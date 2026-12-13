@@ -38,7 +38,7 @@ async def test_extract_fluorescence_rois():
     class Run:
         metadata = {
             "start": {
-                "chemical_formula": "Ni(OH)2",
+                "sample_formula": "Ni(OH)2",
             },
         }
 
@@ -60,7 +60,7 @@ async def test_extract_fluorescence_rois():
         coords={
             "seq_num": [1, 2, 3],
         },
-        attrs={"source": Stream()},
+        attrs={"source_client": Stream()},
     )
 
     async def events():

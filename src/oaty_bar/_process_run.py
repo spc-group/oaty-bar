@@ -4,13 +4,14 @@ import argparse
 import asyncio
 from collections.abc import Sequence
 
+from prefect import ProcessPoolTaskRunner, flow
 from tiled.client import from_profile
 
 from ._data_sources import bluesky_run_events
 from ._operations import extract_fluorescence_rois
 
 
-# @flow(task_runner=ProcessPoolTaskRunner())
+@flow(task_runner=ProcessPoolTaskRunner())
 async def process_run(
     run_uid: str,
     raw_profile: str = "oaty-bar",

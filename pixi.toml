@@ -34,6 +34,7 @@ prefect = { version = ">=3.7.1, <4", extras = ["sqlalchemy", "slack"] }
 platformdirs = ">=4.9.6, <5"
 psycopg = ">=3.3.4, <4"
 anyio = ">=4.15.1, <5"
+stamina = ">=26.2.0, <27"
 
 [environments.dev]
 features = ["dev"]
