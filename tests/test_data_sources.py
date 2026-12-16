@@ -120,6 +120,14 @@ async def test_reads_from_tiled_rest(tiled_catalog, tiled_server):
     indices = xarr.index.data
     np.testing.assert_equal(indices, [0, 1, 2, 3, 4, 5, 6, 7, 8])
     assert xarr.attrs["source_client"].uri == run["primary"].uri
+    assert xarr.attrs["hints"] == {
+        "bdet",
+        "pdet-channel-1-value",
+        "pdet-channel-2-value",
+        "pdet-channel-3-value",
+        "stage-x",
+        "stage-y",
+    }
 
 
 @pytest.mark.slow

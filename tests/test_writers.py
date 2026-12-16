@@ -28,6 +28,7 @@ async def test_create_new_containers(tiled_catalog):
         },
         attrs={
             "source_client": stream,
+            "hints": {"vortex_me4-Ni_Ka_guess"},
         },
     )
 
@@ -45,6 +46,7 @@ async def test_create_new_containers(tiled_catalog):
     assert "vortex_me4-Ni_Ka_guess" in list(results.keys())
     assert results["vortex_me4-deadtime"].shape == (3, 2)
     assert results["vortex_me4-Ni_Ka_guess"].shape == (3,)
+    assert results.metadata["hints"] == ["vortex_me4-Ni_Ka_guess"]
 
 
 @pytest.mark.slow

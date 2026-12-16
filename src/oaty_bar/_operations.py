@@ -135,11 +135,15 @@ async def extract_fluorescence_rois(
                 line_energy - 100 < energies, energies < line_energy + 100
             )
             roi_sum = np.sum(ds[sig][:, :, :, roi], axis=(1, 2, 3))
-            new_ds[f"{sig}-{line}_guess-sum"] = roi_sum
+            signal_name = f"{sig}-{line}_guess-sum"
+            new_ds[signal_name] = roi_sum
+            new_ds.attrs.setdefault("hints", set()).add(signal_name)
         # Apply overall stats
         for sig, cfg in xrf_configs.items():
             full_sum = np.sum(ds[sig], axis=(1, 2, 3))
-            new_ds[f"{sig}-full-sum"] = full_sum
+            signal_name = f"{sig}-full-sum"
+            new_ds[signal_name] = full_sum
+            new_ds.attrs.setdefault("hints", set()).add(signal_name)
         yield new_ds
 
 

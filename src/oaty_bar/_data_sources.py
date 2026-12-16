@@ -473,5 +473,13 @@ async def bluesky_run_events(
 
             tg.start_soon(_produce)
             async for data in receive_stream:
+                # Provide bluesky-specific attrs
+                stream = data.attrs["source_client"]
+                hints = [
+                    hint
+                    for hints in stream.metadata["hints"].values()
+                    for hint in hints["fields"]
+                ]
+                data.attrs["hints"] = set(hints)
                 yield data
             tg.cancel()
