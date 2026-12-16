@@ -34,10 +34,20 @@ async def write_results(data: AsyncIterator[xr.Dataset], catalog: Container):
             containers[source_path] = await to_thread.run_sync(create_container)
         results_client = containers[source_path]
         # Figure out what kinds of signals we need to store
-        array_keys = [key for key, arr in dataset.data_vars.items() if arr.ndim > 1]
-        internal_keys = [
-            key for key in dataset.data_vars.keys() if key not in array_keys
+        existing_keys = [
+            key for key, arr in dataset.data_vars.items() if key in source_client.keys()
         ]
+        array_keys = [
+            key
+            for key, arr in dataset.data_vars.items()
+            if arr.ndim > 1 and key not in existing_keys
+        ]
+        internal_keys = [
+            key
+            for key in dataset.data_vars.keys()
+            if key not in array_keys and key not in existing_keys
+        ]
+        print(existing_keys)
         # Write arrays to the server
         index = int(dataset["index"].data[0])
         for key in array_keys:
