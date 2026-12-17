@@ -39,7 +39,7 @@ from tiled.client.container import Container
 from tiled.client.dataframe import DataFrameClient
 from websockets.asyncio.client import connect
 
-IDLE_TIMEOUT = 5
+IDLE_TIMEOUT = 20
 """How long (in seconds) to wait after receiving the last data to
 declore the run closed.
 
@@ -478,7 +478,7 @@ async def bluesky_run_events(
                 hints = [
                     hint
                     for hints in stream.metadata["hints"].values()
-                    for hint in hints["fields"]
+                    for hint in hints.get("fields", [])
                 ]
                 data.attrs["hints"] = set(hints)
                 yield data

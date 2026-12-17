@@ -12,7 +12,11 @@ async def test_create_new_containers(tiled_catalog):
         "abc-easy-as-123", metadata={"start": {"uid": "abc-easy-as-123"}}
     )
     stream = run.create_container(
-        "867-5309", metadata={"run_start": "abc-easy-as-123", "uid": "867-5309"}
+        "867-5309",
+        metadata={
+            "run_start": "abc-easy-as-123",
+            "uid": "867-5309",
+        },
     )
     event_dataset = xr.Dataset(
         data_vars={
@@ -101,7 +105,14 @@ async def test_writes_new_data_only(tiled_catalog):
         "abc-easy-as-123", metadata={"start": {"uid": "abc-easy-as-123"}}
     )
     stream = run.create_container(
-        "867-5309", metadata={"run_start": "abc-easy-as-123", "uid": "867-5309"}
+        "867-5309",
+        metadata={
+            "run_start": "abc-easy-as-123",
+            "uid": "867-5309",
+            "hints": {
+                "vortex_me4": {"fields": ["vortex_me4-deadtime"]},
+            },
+        },
     )
     stream.write_array([1.3, 2.4, 0.9], key="vortex_me4-deadtime")
     event_dataset = xr.Dataset(
@@ -115,7 +126,7 @@ async def test_writes_new_data_only(tiled_catalog):
         },
         attrs={
             "source_client": stream,
-            "hints": {"vortex_me4-Ni_Ka_guess"},
+            "hints": {"vortex_me4-Ni_Ka_guess", "vortex_me4-deadtime"},
         },
     )
 
@@ -130,3 +141,5 @@ async def test_writes_new_data_only(tiled_catalog):
     results = tiled_catalog[results_client.path_parts[-1]]
     assert "vortex_me4-deadtime" not in list(results.keys())
     assert "vortex_me4-Ni_Ka_guess" in list(results.keys())
+    assert "vortex_me4-deadtime" not in results.metadata["hints"]
+    assert results.metadata["hints"] == ["vortex_me4-Ni_Ka_guess"]

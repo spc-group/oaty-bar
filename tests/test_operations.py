@@ -71,7 +71,7 @@ async def test_extract_fluorescence_rois():
     rois = [roi async for roi in rois]
     assert len(rois) > 0
     roi_row = rois[0]
-    assert roi_row["vortex_me4-Ni_KL3_guess-sum"].data[0] == 4
+    assert roi_row["vortex_me4-Ni_KL3_guess-sum"].data[0] == 8
     assert roi_row["vortex_me4-full-sum"].data[0] == 4 * 256
     hints = roi_row.attrs["hints"]
     assert "vortex_me4-Ni_KL3_guess-sum" in hints

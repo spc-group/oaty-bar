@@ -9,6 +9,7 @@ from tiled.client import from_profile
 
 from ._data_sources import bluesky_run_events
 from ._operations import extract_fluorescence_rois
+from ._writers import write_results
 
 
 @flow(task_runner=ProcessPoolTaskRunner())
@@ -38,8 +39,9 @@ async def process_run(
     # Set up the processing pipeline
     pipe = bluesky_run_events(run, max_batch_size=20)
     pipe = extract_fluorescence_rois(pipe)
-    return [val async for val in pipe]
-    # await write_results(pipe, catalog=results_catalog)
+    # return [val async for val in pipe]
+    pipe = write_results(pipe, catalog=results_catalog)
+    await pipe
 
 
 def main(argv: Sequence[str] | None = None):

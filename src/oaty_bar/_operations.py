@@ -132,7 +132,7 @@ async def extract_fluorescence_rois(
                 # Ignore peaks in the bottom 5% of the spectrum
                 continue
             roi = np.logical_and(
-                line_energy - 100 < energies, energies < line_energy + 100
+                line_energy - 200 < energies, energies < line_energy + 200
             )
             roi_sum = np.sum(ds[sig][:, :, :, roi], axis=(1, 2, 3))
             signal_name = f"{sig}-{line}_guess-sum"
