@@ -15,7 +15,7 @@ from prefect.artifacts import create_link_artifact
 from prefect.concurrency.asyncio import rate_limit
 from prefect.logging import get_run_logger
 from tiled.client.container import Container
-from tiled.client.dataframe import DataFrameClient
+from tiled.queries import Eq
 from tiled.server.schemas import DataSource
 from tiled.utils import SerializationError
 
@@ -117,6 +117,7 @@ def nxexternallink(
 async def write_run(
     nxfile: h5py.File,
     run: Container,
+    results_catalog: Container,
 ):
     """Write a run to the HDF file as a nexus-compatiable entry.
 
@@ -144,6 +145,17 @@ async def write_run(
             for stream_name, stream_node in streams.items()
         ]
         tasks = [tg.create_task(coro) for coro in coros]
+        coros = [
+            write_processed_stream(
+                name=stream_name,
+                node=stream_node,
+                entry=entry,
+                results_catalog=results_catalog,
+            )
+            for stream_name, stream_node in streams.items()
+        ]
+        tasks += [tg.create_task(coro) for coro in coros]
+    print(tasks)
     exceptions_ = [task.result()[1] for task in tasks]
     exceptions = [exc for exc in exceptions_ if exc is not None]
     # If any exceptions were raised, we need to return them so they can be aggregated
@@ -156,12 +168,12 @@ async def write_run(
     return (entry, exception)
 
 
-async def write_results(
-    entry: h5py.Group,
+async def write_processed_data(
+    node: h5py.Group,
     run: Container,
-) -> tuple[h5py.Group, Exception | None]:
-    """Write a run of results to the HDF file as a nexus-compatiable
-    entry.
+) -> tuple[None, Exception | None]:
+    """Write a run of processedresults to the HDF file as a
+    NeXus-compatiable entry.
 
     Similar to `write_run()` except expects the basic structure to already exist.
 
@@ -174,23 +186,13 @@ async def write_results(
 
     """
     tasks = []
-    writers = {
-        DataFrameClient: write_table,
-    }
-    results_group = nxnote(entry, "results", exist_ok=True)
     async with asyncio.TaskGroup() as tg:
-        for node_name, node in list(run.items()):
-            # Different node structures need to be written differently
-            write = writers[type(node)]
-            tasks.append(
-                tg.create_task(
-                    write(
-                        name=node_name,
-                        node=node,
-                        parent_group=results_group,
-                    )
-                )
+        for col_name in run.keys():
+            data_key: Mapping[str, Any] = {}
+            coro = write_data_key(
+                col_name, data_key=data_key, stream_node=run, stream_group=node
             )
+            tasks.append(tg.create_task(coro))
     # If any exceptions were raised, we need to return them so they can be aggregated
     exceptions_ = [task.result()[1] for task in tasks]
     exceptions = [exc for exc in exceptions_ if exc is not None]
@@ -200,7 +202,7 @@ async def write_results(
         if len(exceptions) > 0
         else None
     )
-    return entry, exception
+    return None, exception
 
 
 def to_hdf_type(value):
@@ -304,12 +306,6 @@ def insert_data_source(parent: h5py.Group, source: DataSource):
         start = stop
 
 
-async def write_array_slice(source, slc, dest):
-    await rate_limit("tiled-api")
-    arr = await asyncio.to_thread(source.read, slc)
-    dest[slc] = arr
-
-
 async def write_data_key(
     col_name: str,
     data_key: Mapping[str, Any],
@@ -393,22 +389,10 @@ async def write_data_key(
     return data_group, exception
 
 
-async def write_table(
-    name: str,
-    node,
-    parent_group: h5py.Group,
-) -> tuple[h5py.Group, Exception | None]:
-    """Write a Tiled table to the HDF file."""
-    table_group = nxnote(parent_group, name)
+async def write_array_slice(source, slc, dest):
     await rate_limit("tiled-api")
-    try:
-        df = await asyncio.to_thread(node.read)
-    except Exception as exc:
-        return table_group, exc
-    for series_name, series in df.items():
-        data_group = nxdata(table_group, series_name)
-        nxfield(data_group, "value", series.values)
-    return table_group, None
+    arr = await asyncio.to_thread(source.read, slc)
+    dest[slc] = arr
 
 
 async def write_event_stream(
@@ -492,11 +476,96 @@ async def write_event_stream(
     return stream_group, exception
 
 
+async def write_processed_stream(
+    name: str,
+    node: Container,
+    entry: h5py.Group,
+    results_catalog: Container | None,
+) -> tuple[h5py.Group | None, Exception | None]:
+    """Write a stream to the HDF file as a nexus-compatiable entry.
+
+    *node* should be the container for this stream. E.g.
+
+    .. code-block:: python
+
+        write_stream(name="primary", node=run["primary"])
+
+    Parameters
+    ==========
+    name
+      The name for the new HDF5 NXdata group.
+    node
+      The tiled container for the source stream.
+    entry
+      The HDF5 group/file to add this stream's group to.
+    results_catalog
+      A tiled container in which to search for the processed results
+      for this stream (*node*).
+
+    Returns
+    =======
+    grp
+      The HDF5 group used to hold this stream's data.
+    exception
+      An exception that was thrown, if any.
+
+    """
+    if results_catalog is None:
+        log.debug("No processed catalog. Skipping.")
+        return (None, None)
+    if "uid" not in node.metadata:
+        log.warning(f"No UID in node metadata for {node.uri}. Skipping.")
+        return (None, None)
+    # Retrieve processed datasets
+    processed_search = results_catalog.search(Eq("stream", node.metadata["uid"]))
+    processed = processed_search.values() if processed_search is not None else []
+    if len(processed) == 0:
+        log.info(f"No processed data found for stream {node.uri}")
+        return (None, None)
+    # Prepare the HDF5 file
+    processed_note = nxnote(entry, "processed", exist_ok=True)
+    stream_name = node.path_parts[-1]
+    stream_group = nxnote(processed_note, stream_name, exist_ok=True)
+    # Write data
+    coros = [write_processed_data(node=stream_group, run=run) for run in processed]
+    async with asyncio.TaskGroup() as tg:
+        tasks = [tg.create_task(coro) for coro in coros]
+    exceptions_ = [task.result()[1] for task in tasks]
+    exceptions = [exc for exc in exceptions_ if exc is not None]
+    # Add links to the main NXdata group
+    if name == "baseline":
+        # We don't want to see baseline fields in the data NXdata group
+        processed_hints = []
+    else:
+        processed_hints = [
+            hint for run in processed for hint in run.metadata.get("hints", [])
+        ]
+    root_nxdata = entry["data"]
+    for field in processed_hints:
+        # Make sure the field name is not already used in another stream
+        link_name = field if field not in root_nxdata.keys() else f"field_{name}"
+        # Write the link
+        link_target = "/".join([stream_group.name, field, "value"])
+        try:
+            nxlink(root_nxdata, link_name, link_target, soft=True)
+            # root_nxdata[link_name] = NXlinkfield(stream_group[field]["value"])
+        except RuntimeError:
+            raise SerializationError(f"Could not link hinted '{name}' field: '{field}'")
+    # If any exceptions were raised, we need to return them so they can be aggregated
+    stream_path = "/".join(node.path_parts)
+    exception = (
+        ExceptionGroup(f"Errors exporting stream {stream_path}.", exceptions)
+        if len(exceptions) > 0
+        else None
+    )
+    return stream_group, exception
+
+
 @task(tags=["export"], retries=1, retry_delay_seconds=10, retry_jitter_factor=3)
 async def serialize_hdf(
     buff: IO[bytes] | Path,
     run: Container,
-    results_runs: Container | None = None,
+    results_catalog: Container | None = None,
 ):
     """Encode a bluesky run into an HDF5 file with NeXus annotations.
 
@@ -516,18 +585,7 @@ async def serialize_hdf(
             description=f"# Exported HDF5 File\n\nRun UID: '{uid}'.\n",
         )
         # Write data entry to the nexus file
-        entry, run_exception = await write_run(nxfile=nxfile, run=run)
-        # Write the results after the initial raw data have been written
-        results = results_runs.values() if results_runs is not None else []
-        coros = [write_results(entry=entry, run=run) for run in results]
-        async with asyncio.TaskGroup() as tg:
-            tasks = [tg.create_task(coro) for coro in coros]
-    # If any exceptiosn were raised, return the combined exception
-    result_exceptions = [task.result()[1] for task in tasks]
-    all_exceptions = [run_exception, *result_exceptions]
-    all_exceptions = [exc for exc in all_exceptions if exc is not None]
-    if len(all_exceptions) > 0:
-        raise ExceptionGroup("Errors exporting run {uid}", all_exceptions)
+        return await write_run(nxfile=nxfile, run=run, results_catalog=results_catalog)
 
 
 def build_file_name(metadata: Mapping[str, Any], extension=".hdf") -> str:

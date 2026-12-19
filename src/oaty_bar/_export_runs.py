@@ -126,10 +126,9 @@ async def _export_run_coros(
     run_uid = run.metadata["start"]["uid"]
     if results_profile:
         results_catalog = from_profile(results_profile)
-        results_runs = results_catalog.search(queries.Eq("run_uid", run_uid))
     else:
         log.warning("No results profile specified, only raw data will be exported.")
-        results_runs = None
+        results_catalog = None
     # DM experiments contain the export path, which is our default
     start_doc = run.metadata.get("start", {})
     if not target_dir:
@@ -155,7 +154,7 @@ async def _export_run_coros(
         serialize_hdf(
             buff=hdf_file,
             run=run,
-            results_runs=results_runs,
+            results_catalog=results_catalog,
             return_state=True,
         ),
     ]

@@ -11,6 +11,7 @@ import pytest
 import pytest_asyncio
 from nexusformat.nexus import NXFile
 from prefect import flow
+from tiled.structures.core import Spec
 
 from oaty_bar._export_hdf import (
     nxexternallink,
@@ -151,11 +152,17 @@ root:NXroot
 @pytest.fixture()
 def results_catalog(results_catalog):
     run = results_catalog.create_container(
-        "blahblah", metadata={"run_uid": "7d1daf1d-60c7-4aa7-a668-d1cd97e5335f"}
+        "blahblah",
+        metadata={
+            "run_start": "7d1daf1d-60c7-4aa7-a668-d1cd97e5335f",
+            "stream": "122345-11320487",
+            "hints": ["Ni"],
+        },
+        specs=[Spec("composite")],
     )
     stream = run.write_table(
         pd.DataFrame({"Ni": [1, 2, 3, 4]}),
-        key="ge_8element_fit",
+        key="internal",
     )
     return results_catalog
 
@@ -274,17 +281,17 @@ async def test_export_results(xafs_run, results_catalog, mocker):
 
     @flow()
     async def do():
-        await serialize_hdf(buff, xafs_run, results_runs=results_catalog)
+        await serialize_hdf(buff, xafs_run, results_catalog=results_catalog)
 
     await do()
     with h5py.File(buff, mode="r") as fd:
         # Check that all datasets are in the 'results' group
-        results = fd["7d1daf1d-60c7-4aa7-a668-d1cd97e5335f/results"]
-        assert "ge_8element_fit" in results.keys()
-        assert "Ni" in results["ge_8element_fit"].keys()
+        results = fd["7d1daf1d-60c7-4aa7-a668-d1cd97e5335f/processed"]
+        assert "primary" in results.keys()
+        assert "Ni" in results["primary"].keys()
         # Check that a link is created in the 'data' group
-        # data = fd["7d1daf1d-60c7-4aa7-a668-d1cd97e5335f/data"]
-        # assert "ge_8element-Ni" in data.keys()
+        data = fd["7d1daf1d-60c7-4aa7-a668-d1cd97e5335f/data"]
+        assert "Ni" in data.keys()
 
 
 @pytest.mark.asyncio
@@ -294,15 +301,15 @@ async def test_idempotence(xafs_run, results_catalog, mocker):
 
     @flow()
     async def do():
-        await serialize_hdf(buff, xafs_run, results_runs=results_catalog)
+        await serialize_hdf(buff, xafs_run, results_catalog=results_catalog)
 
     await do()
     await do()
     with h5py.File(buff, mode="r") as fd:
         # Check that all datasets are in the 'results' group
-        results = fd["7d1daf1d-60c7-4aa7-a668-d1cd97e5335f/results"]
-        assert "ge_8element_fit" in results.keys()
-        assert "Ni" in results["ge_8element_fit"].keys()
+        results = fd["7d1daf1d-60c7-4aa7-a668-d1cd97e5335f/processed"]
+        assert "primary" in results.keys()
+        assert "Ni" in results["primary"].keys()
 
 
 @pytest.mark.asyncio
@@ -313,7 +320,7 @@ async def test_valid_nexus_spec(xafs_run, results_catalog, mocker, tmp_path):
 
     @flow()
     async def do():
-        await serialize_hdf(h5path, xafs_run, results_runs=results_catalog)
+        await serialize_hdf(h5path, xafs_run, results_catalog=results_catalog)
 
     await do()
     validator = punx.validate.Data_File_Validator()
